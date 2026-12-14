@@ -175,7 +175,7 @@ h1{font-size:clamp(40px,8vw,60px);font-weight:700;line-height:1;background:linea
 
 <script>
 (()=>{
-const $=s=>document.querySelector(s),PRE='shashki-ru-',AL='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',FILES='abcdefgh';
+const $=s=>document.querySelector(s),PRE='shashkiru',AL='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',FILES='abcdefgh';
 const D=[[-1,-1],[-1,1],[1,-1],[1,1]],inb=(r,c)=>r>=0&&r<8&&c>=0&&c<8,opp=c=>c==='w'?'b':'w';
 const G={mode:'online',over:true,my:'w'};
 let uid=0,peer=null,conn=null,pingT=null,connT=null,AC=null,soundOn=true;
