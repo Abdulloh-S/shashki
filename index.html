@@ -420,7 +420,7 @@ function playMove(m){
 
 /* ---------- network ---------- */
 function net0(){
- clearInterval(pingT);clearTimeout(connT);voiceStop();
+ clearInterval(pingT);clearInterval(routeT);ROUTE='';clearTimeout(connT);voiceStop();
  const c=conn,p=peer;conn=peer=null;
  try{c&&c.close()}catch(e){}try{p&&p.destroy()}catch(e){}
 }
@@ -471,7 +471,7 @@ async function join(code){
 }
 function bind(c,guest){
  const go=()=>{
-  clearTimeout(connT);G.mode='online';$('#btnMic').hidden=false;
+  clearTimeout(connT);G.mode='online';$('#btnMic').hidden=false;setTimeout(routeCheck,1500);clearInterval(routeT);routeT=setInterval(routeCheck,6000);
   pingT=setInterval(()=>{if(c.open)c.send({t:'ping',ts:performance.now()})},2000);
   startGame(guest?'b':'w');
  };
@@ -500,12 +500,45 @@ function onData(d){
  else if(d.t==='vno'){stopMine();toast('Соперник отклонил голосовой чат',3500)}
  else if(d.t==='mic')toast(d.on?'Соперник включил микрофон':'Соперник выключил микрофон')
  else if(d.t==='ping'){conn&&conn.open&&conn.send({t:'pong',ts:d.ts})}
- else if(d.t==='pong'){const ms=Math.round(performance.now()-d.ts);$('#pingTxt').textContent=ms+' мс';$('#net').className='pill '+(ms<90?'g':ms<220?'y':'r')}
+ else if(d.t==='pong'){const ms=Math.round(performance.now()-d.ts);$('#pingTxt').textContent=ms+' мс'+(ROUTE?' · '+ROUTE:'');$('#net').className='pill '+(ms<90?'g':ms<220?'y':'r')}
 }
 function chkRe(){if(G.rematch.me&&G.rematch.opp)startGame(opp(G.my));else render()}
 function leave(){net0();G.over=true;$('#game').hidden=true;$('#lobby').hidden=false;resetLobby()}
 
 /* ---------- voice chat ---------- */
+let routeT=null,ROUTE='';
+function opusTune(sdp){
+ const m=sdp.match(/a=rtpmap:(\d+) opus\/48000[^\r\n]*/i);if(!m)return sdp;
+ const pt=m[1],re=new RegExp('a=fmtp:'+pt+' ([^\\r\\n]*)'),f=sdp.match(re),cur={};
+ if(f)f[1].split(';').forEach(x=>{const i=x.indexOf('=');if(i>0)cur[x.slice(0,i).trim()]=x.slice(i+1).trim()});
+ Object.assign(cur,{minptime:'10',useinbandfec:'1',stereo:'0','sprop-stereo':'0',maxaveragebitrate:'96000',maxplaybackrate:'48000',usedtx:'0'});
+ const line='a=fmtp:'+pt+' '+Object.entries(cur).map(([k,v])=>k+'='+v).join(';');
+ return f?sdp.replace(re,line):sdp.replace(m[0],m[0]+'\r\n'+line);
+}
+function tuneSender(call){
+ [600,2500,6000].forEach(ms=>setTimeout(()=>{
+  try{
+   const sn=call.peerConnection.getSenders().find(x=>x.track&&x.track.kind==='audio');if(!sn)return;
+   const pr=sn.getParameters();if(!pr.encodings||!pr.encodings.length)pr.encodings=[{}];
+   pr.encodings[0].maxBitrate=96000;pr.encodings[0].priority='high';pr.encodings[0].networkPriority='high';
+   sn.setParameters(pr).catch(()=>{});
+  }catch(e){}
+ },ms));
+}
+async function routeCheck(){
+ const pc=conn&&conn.peerConnection;if(!pc)return;
+ try{
+  const st=await pc.getStats(),by={};let pair=null;
+  st.forEach(r=>{by[r.id]=r});
+  st.forEach(r=>{if(r.type==='transport'&&r.selectedCandidatePairId)pair=by[r.selectedCandidatePairId]});
+  if(!pair)st.forEach(r=>{if(r.type==='candidate-pair'&&r.nominated&&r.state==='succeeded')pair=r});
+  if(!pair)return;
+  const l=by[pair.localCandidateId],m=by[pair.remoteCandidateId];
+  const relay=(l&&l.candidateType==='relay')||(m&&m.candidateType==='relay');
+  ROUTE=relay?'через сервер':'напрямую';
+  $('#net').title=relay?'Трафик идёт через TURN-сервер: пинг выше':'Прямое соединение между вами';
+ }catch(e){}
+}
 let myStream=null,outCall=null,inCall=null,pendIn=null,VC=null,vT=null,voiceOK=false,waitT=null,askT=null;const W={};
 const rAud=document.createElement('audio');rAud.autoplay=true;rAud.setAttribute('playsinline','');rAud.style.display='none';document.body.appendChild(rAud);
 function updMic(){
@@ -533,7 +566,7 @@ function vLoop(){
  }
 }
 function attach(call){
- inCall=call;call.answer();
+ inCall=call;call.answer(undefined,{sdpTransform:opusTune});tuneSender(call);
  call.on('stream',s=>{
   rAud.srcObject=s;
   rAud.play().catch(()=>{toast('Нажмите на экран, чтобы включить голос соперника',4000);document.addEventListener('pointerdown',()=>rAud.play().catch(()=>{}),{once:true})});
@@ -570,11 +603,12 @@ async function micClick(){
  }
  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return toast('Микрофон недоступен: откройте страницу по https',4500);
  let st;
- try{st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false})}
+ try{st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1,sampleRate:48000},video:false})}
  catch(e){return toast(e&&e.name==='NotAllowedError'?'Доступ к микрофону запрещён':'Не удалось включить микрофон',4000)}
  if(!conn||!conn.open||!peer){st.getTracks().forEach(t=>t.stop());return}
  myStream=st;
- outCall=peer.call(conn.peer,st);
+ try{st.getAudioTracks()[0].contentHint='speech'}catch(e){}
+ outCall=peer.call(conn.peer,st,{sdpTransform:opusTune});tuneSender(outCall);
  if(voiceOK){watch(st,'#pcBot',true);conn.send({t:'mic',on:true})}
  else{
   toast('Ждём ответа соперника',3000);
