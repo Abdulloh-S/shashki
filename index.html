@@ -6,7 +6,7 @@
 <title>Шашки — играем вдвоём</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Manrope:wght@500;700&display=swap">
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
 <style>
 *{box-sizing:border-box;margin:0}
 [hidden]{display:none!important}
@@ -57,10 +57,10 @@ h1{font-size:clamp(40px,8vw,60px);font-weight:700;line-height:1;background:linea
 .ibtn.live{background:linear-gradient(145deg,var(--gold2),#c39a50);color:#2a1d0c;border-color:transparent}
 .ibtn.off{color:#f87171}
 .ibtn.wait{animation:pl 1.2s ease-in-out infinite}
+.pcard.talk{border-color:#4ade80;box-shadow:0 0 0 3px rgba(74,222,128,.28)}
 .vcall{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(420px,calc(100% - 24px));z-index:10;background:#222838;border:1px solid var(--gold);border-radius:18px;padding:14px;display:flex;flex-direction:column;gap:12px;box-shadow:0 20px 50px rgba(0,0,0,.6)}
 .vcall small{display:block;color:var(--mu);margin-top:4px;font-size:13px;font-weight:500}
 .vbtn{display:flex;gap:10px}.vbtn .btn{flex:1}
-.pcard.talk{border-color:#4ade80;box-shadow:0 0 0 3px rgba(74,222,128,.28)}
 .stage{--bs:min(94vw,calc(100dvh - 120px),720px);display:flex;gap:26px;align-items:center;justify-content:center;width:100%;max-width:1100px;flex:1}
 .boardwrap{width:var(--bs);flex:none}
 .frame{padding:clamp(8px,2.2vw,18px);border-radius:20px;background:linear-gradient(145deg,#4a3526,#22160e);box-shadow:0 30px 70px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.12)}
@@ -187,7 +187,51 @@ h1{font-size:clamp(40px,8vw,60px);font-weight:700;line-height:1;background:linea
 
 <script>
 (()=>{
-const $=s=>document.querySelector(s),PRE='shashki-ru-',AL='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',FILES='abcdefgh';
+const $=s=>document.querySelector(s),PRE='shashkiru',AL='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',FILES='abcdefgh';
+// Для устойчивого соединения через строгие NAT нужны рабочие TURN-данные.
+// Получите бесплатный ключ Metered и укажите имя приложения и API key здесь.
+const METERED_APP_NAME = 'shashka';
+const METERED_API_KEY='b8deb402be4cd4013afd4f60b4b4d69a03cf';
+const BASE_ICE_SERVERS=[
+ {urls:'stun:stun.l.google.com:19302'},
+ {urls:'stun:stun1.l.google.com:19302'},
+ {urls:'stun:stun.cloudflare.com:3478'}
+];
+async function makePeer(id){
+ const iceServers=[...BASE_ICE_SERVERS];
+ const configured=METERED_APP_NAME!=='YOUR_APP_NAME'&&METERED_APP_NAME.trim()&&
+  METERED_API_KEY!=='PASTE_YOUR_METERED_API_KEY_HERE'&&METERED_API_KEY.trim();
+ if(configured){
+  try{
+   const url=`https://${METERED_APP_NAME.trim()}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(METERED_API_KEY.trim())}`;
+   const response=await fetch(url,{cache:'no-store'});
+   if(!response.ok)throw new Error('HTTP '+response.status);
+   const servers=await response.json();
+   if(!Array.isArray(servers)||!servers.length)throw new Error('пустой список серверов');
+   iceServers.push(...servers);
+  }catch(e){
+   console.error('Metered TURN error:',e);
+   toast('TURN недоступен: '+(e.message||e)+'. Пробуем прямое соединение.',5000);
+  }
+ }
+ const options={debug:2,config:{iceServers,sdpSemantics:'unified-plan'}};
+ const p=id?new Peer(id,options):new Peer(options);
+ p.on('call',incoming);
+ return p;
+}
+function peerErrorText(e){
+ const t=e&&e.type||'unknown';
+ const messages={
+  'peer-unavailable':'Комната не найдена. Создатель должен создать новую комнату и оставить страницу открытой.',
+  'network':'Не удаётся связаться с сервером комнат PeerJS. Проверьте интернет или смените сеть.',
+  'server-error':'Сервер комнат PeerJS вернул ошибку.',
+  'ssl-unavailable':'Не удалось установить защищённое соединение с сервером.',
+  'browser-incompatible':'Этот браузер не поддерживает WebRTC.',
+  'invalid-id':'Некорректный код комнаты.',
+  'unavailable-id':'ID комнаты уже занят, создаём другой.'
+ };
+ return messages[t]||('Ошибка PeerJS: '+t);
+}
 const D=[[-1,-1],[-1,1],[1,-1],[1,1]],inb=(r,c)=>r>=0&&r<8&&c>=0&&c<8,opp=c=>c==='w'?'b':'w';
 const G={mode:'online',over:true,my:'w'};
 let uid=0,peer=null,conn=null,pingT=null,connT=null,AC=null,soundOn=true;
@@ -382,27 +426,48 @@ function net0(){
 }
 function resetLobby(){$('#btnHost').hidden=false;$('#hostWait').hidden=true;$('#btnJoin').disabled=false}
 function libOk(){if(typeof Peer==='undefined'){toast('Не загрузилась библиотека связи. Проверьте интернет.',3500);return false}return true}
-function host(){
+async function host(){
  if(!libOk())return;
  net0();G.over=true;
  const code=Array.from({length:5},()=>AL[Math.random()*AL.length|0]).join('');
- $('#btnHost').hidden=true;$('#hostWait').hidden=false;$('#codeText').textContent='·····';
- const pr=peer=new Peer(PRE+code);
- pr.on('open',()=>{G.code=code;$('#codeText').textContent=code});
- pr.on('connection',c=>{if(conn){c.close();return}conn=c;G.mode='online';bind(c,false)});
- pr.on('call',incoming);
- pr.on('error',e=>{if(pr!==peer)return;if(e.type==='unavailable-id')host();else{toast('Ошибка сети: '+e.type,3500);net0();resetLobby()}});
+ $('#btnHost').hidden=true;$('#hostWait').hidden=false;$('#codeText').textContent='Подключаемся…';
+ let pr;
+ try{pr=peer=await makePeer(PRE+code)}
+ catch(e){toast('Ошибка настройки связи: '+(e.message||e),5000);resetLobby();return}
+ pr.on('open',()=>{if(pr!==peer)return;G.code=code;$('#codeText').textContent=code});
+ pr.on('connection',c=>{if(pr!==peer||conn){c.close();return}conn=c;G.mode='online';bind(c,false)});
+ pr.on('error',e=>{
+  if(pr!==peer)return;
+  if(e.type==='unavailable-id'){net0();host();return}
+  toast(peerErrorText(e),5000);net0();resetLobby();
+ });
 }
-function join(code){
+async function join(code){
  code=(code||'').toUpperCase().trim();
  if(code.length!==5)return toast('Код состоит из 5 символов');
  if(!libOk())return;
  net0();G.mode='online';G.over=true;$('#btnJoin').disabled=true;
- const pr=peer=new Peer();
- pr.on('open',()=>{const c=conn=pr.connect(PRE+code,{reliable:true});bind(c,true)});
- pr.on('call',incoming);
- pr.on('error',e=>{if(pr!==peer)return;toast(e.type==='peer-unavailable'?'Комната с таким кодом не найдена':'Ошибка сети: '+e.type,3500);net0();resetLobby()});
- connT=setTimeout(()=>{if(!conn||!conn.open){toast('Не удалось подключиться. Попробуйте ещё раз.',3500);net0();resetLobby()}},15000);
+ let pr,signalingReady=false;
+ try{pr=peer=await makePeer()}
+ catch(e){toast('Ошибка настройки связи: '+(e.message||e),5000);resetLobby();return}
+ pr.on('open',()=>{
+  if(pr!==peer)return;
+  signalingReady=true;
+  const c=conn=pr.connect(PRE+code,{reliable:true});
+  bind(c,true);
+ });
+ pr.on('error',e=>{
+  if(pr!==peer)return;
+  toast(peerErrorText(e),5000);net0();resetLobby();
+ });
+ connT=setTimeout(()=>{
+  if(pr!==peer)return;
+  if(conn&&conn.open)return;
+  const msg=!signalingReady
+   ?'Не удалось подключиться к серверу комнат. Проверьте интернет или попробуйте другую сеть.'
+   :'Сервер комнат доступен, но WebRTC не соединил игроков. Нужен рабочий TURN-доступ для этой сети.';
+  toast(msg,6500);net0();resetLobby();
+ },30000);
 }
 function bind(c,guest){
  const go=()=>{
@@ -412,6 +477,11 @@ function bind(c,guest){
  };
  c.open?go():c.on('open',go);
  c.on('data',onData);
+ c.on('error',e=>{
+  if(c!==conn)return;
+  clearTimeout(connT);
+  toast('Ошибка канала WebRTC: '+(e&&e.type||e&&e.message||'неизвестная ошибка'),5000);
+ });
  c.on('close',()=>{
   if(c!==conn)return;
   $('#net').className='pill r';$('#pingTxt').textContent='нет связи';voiceStop();
